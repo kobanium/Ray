@@ -2,6 +2,9 @@ include Makefile.config
 
 DEBUG ?= 0
 RELEASE ?= 0
+# Use NATIVE=0 for binaries intended for other CPUs. Rebuild when changing flags.
+NATIVE ?= 1
+LTO ?= 1
 
 ifeq ($(DEBUG), 1)
 	CXXFLAGS += -O0 -g #-ggdb
@@ -9,6 +12,14 @@ ifeq ($(DEBUG), 1)
 else
 	CXXFLAGS += -O3
 	LDFLAGS  += -O3
+ifeq ($(NATIVE), 1)
+	CXXFLAGS += -march=native
+	LDFLAGS  += -march=native
+endif
+ifeq ($(LTO), 1)
+	CXXFLAGS += -flto
+	LDFLAGS  += -flto=auto
+endif
 endif
 
 TARGET = ray
@@ -43,7 +54,7 @@ $(TARGET): $(OBJECTS)
 $(SOURCE_DIR)/%.cpp: $(SOURCE_DIR)/%.cu
 	$(NVCC) $(NVCCFLAGS) $(INCLUDE) --cuda $< -o $@
 
-$(OBJECT_DIR)/%.o: $(SOURCE_DIR)/%.cpp
+$(OBJECT_DIR)/%.o: $(SOURCE_DIR)/%.cpp Makefile Makefile.config
 	@if [ ! -e `dirname $@` ]; then mkdir -p `dirname $@`; fi
 	$(CXX) $(WARNING) $(CXXFLAGS) $(INCLUDE) -o $@ -c $<
 

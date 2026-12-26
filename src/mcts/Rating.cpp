@@ -329,15 +329,26 @@ UpdateRating( game_info_t *game, const int color, long long *sum_rate,
     if (visited[pos]) return;
     visited[pos] = true;
     auto *features = &game->tactical_features[pos * ALL_MAX];
+    if (!game->candidates[pos] && rate[pos] == 0) {
+      ClearTacticalFeatures(features);
+      return;
+    }
+
+    const auto md2 = MD2(game->pat, pos);
+    const auto pat3 = md2 & 0xFFFF;
     // 欠け眼の合法性は離れた場所での連の接続や呼吸点の変化にも依存する。
-    if (game->candidates[pos] && false_eye[Pat3(game->pat, pos)] == color) {
+    if (game->candidates[pos] && false_eye[pat3] == color) {
       update[count++] = pos;
     }
     long long value = 0;
+    // 隣接空点が2つ以上なら自己アタリにならず、4つなら取り・アタリもない。
+    const int empty = nb4_empty[pat3];
     if (game->candidates[pos] && IsLegalNotEye(game, pos, color) &&
-        CheckSelfAtariForSimulation(game, color, pos)) {
-      CheckCaptureAndAtariForSimulation(game, color, pos);
-      double gamma = po_pattern[MD2(game->pat, pos)];
+        (empty >= 2 || CheckSelfAtariForSimulation(game, color, pos))) {
+      if (empty != 4) {
+        CheckCaptureAndAtariForSimulation(game, color, pos);
+      }
+      double gamma = po_pattern[md2];
       gamma *= CalculateTacticalFeatures(features);
       if (pm1 != PASS) {
         const int dis = DIS(pos, pm1);
