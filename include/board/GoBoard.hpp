@@ -208,6 +208,7 @@ extern int board_y[BOARD_MAX];
 
 // 眼のパターン
 extern unsigned char eye[PAT3_MAX];
+extern unsigned char false_eye[PAT3_MAX];
 
 // 領地のパターン
 extern unsigned char territory[PAT3_MAX];
