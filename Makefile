@@ -50,6 +50,11 @@ $(OBJECT_DIR)/%.o: $(SOURCE_DIR)/%.cpp
 all: clean $(TARGET)
 
 clean:
-	-rm -f *~ $(TARGET) $(OBJECTS) $(SOURCE_DIR)/*~ $(SOURCE_DIR)/*/*~ $(SOURCE_DIR)/*/*/*~ $(SOURCE_DIR)/*/*/*/*~ $(INCLUDE_DIR)/*~ $(INCLUDE_DIR)/*/*~ $(INCLUDE_DIR)/*/*/*~ $(INCLUDE_DIR)/*/*/*/*~
+	-rm -f *~ $(TARGET) $(OBJECT_DIR)/rating-test $(OBJECTS) $(SOURCE_DIR)/*~ $(SOURCE_DIR)/*/*~ $(SOURCE_DIR)/*/*/*~ $(SOURCE_DIR)/*/*/*/*~ $(INCLUDE_DIR)/*~ $(INCLUDE_DIR)/*/*~ $(INCLUDE_DIR)/*/*/*~ $(INCLUDE_DIR)/*/*/*/*~
 
 -include $(DEPENDS)
+
+.PHONY: test-rating
+test-rating: tests/RatingTest.cpp $(filter-out $(OBJECT_DIR)/RayMain.o,$(OBJECTS))
+	$(CXX) $(WARNING) $(CXXFLAGS) $(INCLUDE) -o $(OBJECT_DIR)/rating-test $^ $(LDFLAGS)
+	$(OBJECT_DIR)/rating-test

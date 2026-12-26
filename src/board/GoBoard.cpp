@@ -6,6 +6,7 @@
  * @~japanese
  * @brief 盤面の処理
  */
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -438,11 +439,17 @@ InitializeBoard( game_info_t *game )
   memset(game->pat,    0, sizeof(pattern_t) * board_max);
 
   std::fill_n(game->board, board_max, 0);
+  std::fill_n(game->string_id, STRING_POS_MAX, 0);
+  std::fill_n(game->string_next, STRING_POS_MAX, 0);
+  std::fill_n(game->seki, BOARD_MAX, false);
+  std::fill_n(game->prisoner, S_MAX, 0);
+  game->ko_move = 0;
+  game->ko_pos = PASS;
   std::fill_n(game->update_num, 2, 0);
   std::fill_n(game->capture_num, 2, 0);
   std::fill_n(game->capture_dir, 2, 0);
-  std::fill(game->update_pos[0], game->update_pos[2], 0);
-  std::fill(game->capture_pos[0], game->capture_pos[2], 0);
+  memset(game->update_pos, 0, sizeof(game->update_pos));
+  memset(game->capture_pos, 0, sizeof(game->capture_pos));
   std::fill_n(game->tactical_features, board_max * ALL_MAX, 0);
 
   game->capture_pos[0][0] = game->capture_pos[1][0] = CAPTURE_END;
@@ -510,6 +517,9 @@ CopyGame( game_info_t *dst, const game_info_t *src )
   memcpy(dst->capture_num,        src->capture_num,        sizeof(int) * 2);
   memcpy(dst->capture_dir,        src->capture_dir,        sizeof(int) * 2);
   memcpy(dst->capture_pos,        src->capture_pos,        sizeof(int) * 2 * CAPTURE_MAX);
+  for (int side = 0; side < 2; side++) {
+    std::copy_n(src->update_pos[side], src->update_num[side], dst->update_pos[side]);
+  }
   memcpy(dst->update_num,         src->update_num,         sizeof(int) * 2);
 
   std::fill_n(dst->tactical_features, board_max * ALL_MAX, 0);
@@ -1011,8 +1021,8 @@ IsFalseEyeConnection( const game_info_t *game, const int pos, const int color )
       while (lib != LIBERTY_END) {
         if (lib != pos) {
           checked = false;
-          for (i = 0; i < libs; i++) {
-            if (liberty[i] == lib) {
+          for (int j = 0; j < libs; j++) {
+            if (liberty[j] == lib) {
               checked = true;
               break;
             }
@@ -1081,8 +1091,6 @@ IsLegalNotEye( game_info_t *game, const int pos, const int color )
 
   // 既に石がある
   if (game->board[pos] != S_EMPTY) {
-    // 候補手から除外
-    game->candidates[pos] = false;
     return false;
   }
 
@@ -1111,19 +1119,11 @@ IsLegalNotEye( game_info_t *game, const int pos, const int color )
 
     // 盤端の特殊処理
     if (false_eye[Pat3(game->pat, pos)] == color) {
-      if (IsFalseEyeConnection(game, pos, color)) {
-        return true;
-      } else {
-        game->candidates[pos] = false;
-        return false;
-      }
+      return IsFalseEyeConnection(game, pos, color);
     }
 
     return true;
   }
-
-  // 候補手から除外
-  game->candidates[pos] = false;
 
   return false;
 }
@@ -1172,6 +1172,26 @@ IsSuicide( const game_info_t *game, const string_t *string, const int color, con
 }
 
 
+// 評価の呼び出し回数に依存せず、同色の次の着手時に打ち上げ履歴を消す。
+static void
+ResetCaptures( game_info_t *game, const int color )
+{
+  int *capture_pos = game->capture_pos[color - 1];
+
+  int tmp = capture_pos[0];
+  while (tmp < CAPTURE_END) {
+    const int next = capture_pos[tmp];
+    capture_pos[tmp] = 0;
+    tmp = next;
+  }
+
+  // この手番の着手で打ち上げた石の数を0にする
+  game->capture_pos[color - 1][0] = CAPTURE_END;
+  game->capture_num[color - 1] = 0;
+  game->capture_dir[color - 1] = 0;
+}
+
+
 /**
  * @~english
  * @brief Set a stone to board.
@@ -1193,19 +1213,7 @@ PutStone( game_info_t *game, const int pos, const int color )
   string_t *string = game->string;
   int connection = 0, prisoner = 0;
   int neighbor[4], connect[4] = { 0 };
-  int *capture_pos = game->capture_pos[color - 1];
-
-  int tmp = capture_pos[0];
-  while (tmp < CAPTURE_END) {
-    const int next = capture_pos[tmp];
-    capture_pos[tmp] = 0;
-    tmp = next;
-  }
-
-  // この手番の着手で打ち上げた石の数を0にする
-  game->capture_pos[color - 1][0] = CAPTURE_END;
-  game->capture_num[color - 1] = 0;
-  game->capture_dir[color - 1] = 0;
+  ResetCaptures(game, color);
 
   // 着手箇所の戦術的特徴を全て消す
   ClearTacticalFeatures(&game->tactical_features[pos * ALL_MAX]);
@@ -1323,10 +1331,7 @@ PoPutStone( game_info_t *game, const int pos, const int color )
   int *update_pos = game->update_pos[color - 1];
   int &update_num = game->update_num[color - 1];
 
-  // この手番の着手で打ち上げた石の数を0にする
-  game->capture_pos[color - 1][0] = CAPTURE_END;
-  game->capture_num[color - 1] = 0;
-  game->capture_dir[color - 1] = 0;
+  ResetCaptures(game, color);
 
   // 着手制限の限界を超えていなければ記録
   if (game->moves < MAX_RECORDS) {

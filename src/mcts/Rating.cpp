@@ -139,9 +139,6 @@ static double neighbor_bias = NEIGHBOR_BIAS;
 static double jump_bias = JUMP_BIAS;
 
 
-// 近傍の座標を取得
-static void Neighbor12( const int previous_move, int distance_2[], int distance_3[], int distance_4[] );
-
 //  γ読み込み
 static void LoadFeatureParameters( void );
 
@@ -282,415 +279,111 @@ RatingMove( game_info_t *game, int color, std::mt19937_64 &mt )
 }
 
 
-/**
- * @~english
- * @brief Get 12 intersections less than or equal to move distance 4 from previous move.
- * @param[in] previous_move Previous move intersection.
- * @param[out] distance_2 Intersections equal to move distance 2 from previous move.
- * @param[out] distance_3 Intersections equal to move distance 3 from previous move.
- * @param[out] distance_4 Intersections equal to move distance 4 from previous move.
- * @~japanese
- * @brief 着手距離4以下の12近傍の座標の導出
- * @param[in] previous_move 直前の着手の座標
- * @param[out] distance_2 直前の着手からの着手距離が2の座標
- * @param[out] distance_3 直前の着手からの着手距離が3の座標
- * @param[out] distance_4 直前の着手からの着手距離が4の座標
- */
-static void
-Neighbor12( const int previous_move, int distance_2[], int distance_3[], int distance_4[] )
+// 隅の二の一に対する斜めの応手
+static bool
+IsCornerReplyPoint( const int pos )
 {
-  // 着手距離2の座標
-  distance_2[0] = previous_move + neighbor[ 2];
-  distance_2[1] = previous_move + neighbor[ 5];
-  distance_2[2] = previous_move + neighbor[ 7];
-  distance_2[3] = previous_move + neighbor[10];
-
-  // 着手距離3の座標
-  distance_3[0] = previous_move + neighbor[ 1];
-  distance_3[1] = previous_move + neighbor[ 3];
-  distance_3[2] = previous_move + neighbor[ 9];
-  distance_3[3] = previous_move + neighbor[11];
-
-  // 着手距離4の座標
-  distance_4[0] = previous_move + neighbor[ 0];
-  distance_4[1] = previous_move + neighbor[ 4];
-  distance_4[2] = previous_move + neighbor[ 8];
-  distance_4[3] = previous_move + neighbor[12];
+  return (border_dis_x[pos] == 1 && border_dis_y[pos] == 2) ||
+         (border_dis_x[pos] == 2 && border_dis_y[pos] == 1);
 }
 
-
-/**
- * @~english
- * @brief Update neighbor intesections from previous move.
- * @param[in] game Board position data.
- * @param[in] color Player's color.
- * @param[in, out] sum_rate Total rate value.
- * @param[in, out] sum_rate_row Total rate value for each rows.
- * @param[in, out] rate Rate value for each coordinates.
- * @param[in] update Update point.
- * @param[in, out] flag Already updated flag.
- * @param[in] index Specific process index.
- * @~japanese
- * @brief 直前の着手の周辺の更新
- * @param[in] game 局面情報
- * @param[in] color 手番の色
- * @param[in, out] sum_rate レートの合計値
- * @param[in, out] sum_rate_row 各行のレートの合計値
- * @param[in, out] rate 各座標のレート
- * @param[in] update 更新箇所
- * @param[in, out] flag 更新済フラグ
- * @param[in] index 特別処理インデックス
- */
+// 全更新と部分更新で対象座標の選び方だけを変える。
 static void
-UpdateAroundPreviousMove( game_info_t *game, int color, long long *sum_rate, long long *sum_rate_row, long long *rate, int *update, bool *flag, int index )
+UpdateRating( game_info_t *game, const int color, long long *sum_rate,
+              long long *sum_rate_row, long long *rate, const bool full )
 {
-  double bias[4] = {1.0, 1.0, 1.0, 1.0};
+  const int player = color - 1;
+  const int opponent = GetOppositeColor(color) - 1;
+  const int pm1 = game->record[game->moves - 1].pos;
+  int *update = game->update_pos[player];
+  int &count = game->update_num[player];
+  int previous[PURE_BOARD_MAX];
+  const int previous_count = count;
+  if (!full) std::copy_n(update, count, previous);
+  count = 0;
 
-  // 盤端での特殊処理
-  if (index == 1) {
-    const int pos = game->record[game->moves - 1].pos;
-    if ((border_dis_x[pos] == 1 && border_dis_y[pos] == 2) ||
-        (border_dis_x[pos] == 2 && border_dis_y[pos] == 1)) {
-      for (int i = 0; i < 4; i++) {
-        if ((border_dis_x[update[i]] == 1 && border_dis_y[update[i]] == 2) ||
-            (border_dis_x[update[i]] == 2 && border_dis_y[update[i]] == 1)) {
-          bias[i] = 1000.0;
-          break;
+  if (full) {
+    *sum_rate = 0;
+    std::fill_n(sum_rate_row, BOARD_SIZE, 0);
+    std::fill_n(rate, BOARD_MAX, 0);
+    std::fill_n(game->tactical_features, board_max * ALL_MAX, 0);
+  }
+
+  int nakade[4], nakade_count = 0;
+  if (game->ko_move > 0 && game->ko_move == game->moves - 2) {
+    CheckCaptureAfterKoForSimulation(game, color, update, count);
+  }
+  if (pm1 != PASS) {
+    CheckFeaturesForSimulation(game, color, update, count);
+    CheckRemove2StonesForSimulation(game, color, update, count);
+    SearchNakade(game, &nakade_count, nakade);
+    // 急所が直前の着手のMD2外でも、次の同色手番で補正を解除する。
+    for (int i = 0; i < nakade_count; i++) {
+      if (nakade[i] != NOT_NAKADE) update[count++] = nakade[i];
+    }
+  }
+
+  const int feature_count = count;
+  bool visited[BOARD_MAX] = {};
+  const auto refresh = [&](const int pos) {
+    if (visited[pos]) return;
+    visited[pos] = true;
+    auto *features = &game->tactical_features[pos * ALL_MAX];
+    // 欠け眼の合法性は離れた場所での連の接続や呼吸点の変化にも依存する。
+    if (game->candidates[pos] && false_eye[Pat3(game->pat, pos)] == color) {
+      update[count++] = pos;
+    }
+    long long value = 0;
+    if (game->candidates[pos] && IsLegalNotEye(game, pos, color) &&
+        CheckSelfAtariForSimulation(game, color, pos)) {
+      CheckCaptureAndAtariForSimulation(game, color, pos);
+      double gamma = po_pattern[MD2(game->pat, pos)];
+      gamma *= CalculateTacticalFeatures(features);
+      if (pm1 != PASS) {
+        const int dis = DIS(pos, pm1);
+        if (dis >= 2 && dis < 5) gamma *= po_previous_distance[dis - 2];
+        if (dis == 3 && IsCornerReplyPoint(pm1) && IsCornerReplyPoint(pos)) {
+          gamma *= 1000.0;
+        } else if (std::find(nakade, nakade + nakade_count, pos) != nakade + nakade_count) {
+          gamma *= 10000.0;
         }
       }
+      value = static_cast<long long>(gamma) + 1;
     }
+    ClearTacticalFeatures(features);
+    const long long delta = value - rate[pos];
+    *sum_rate += delta;
+    sum_rate_row[board_y[pos]] += delta;
+    rate[pos] = value;
+  };
+
+  if (full) {
+    for (int i = 0; i < pure_board_max; i++) refresh(onboard_pos[i]);
+    return;
   }
 
-  for (int i = 0; i < 4; i++) {
-    const int pos = update[i];
-    if (game->candidates[pos]){
-      if (flag[pos] && bias[i] == 1.0) continue;
-      const bool self_atari_flag = CheckSelfAtariForSimulation(game, color, pos);
-
-      // 元あったレートを消去
-      *sum_rate -= rate[pos];
-      sum_rate_row[board_y[pos]] -= rate[pos];
-
-      if (!self_atari_flag){
-        rate[pos] = 0;
-      } else {
-        CheckCaptureAndAtariForSimulation(game, color, pos);
-        const double gamma = po_pattern[MD2(game->pat, pos)]
-          * po_previous_distance[index]
-          * CalculateTacticalFeatures(&game->tactical_features[pos * ALL_MAX])
-          * bias[i];
-        rate[pos] = static_cast<long long>(gamma) + 1;
-
-        // 新たに計算したレートを代入
-        *sum_rate += rate[pos];
-        sum_rate_row[board_y[pos]] += rate[pos];
-      }
-    }
-    ClearTacticalFeatures(&game->tactical_features[pos * ALL_MAX]);
-    flag[pos] = true;
+  const auto refresh_neighbors = [&](const int center) {
+    for (int i = 0; i < UPDATE_NUM; i++) refresh(center + neighbor[i]);
+  };
+  // 直近の盤面変化と前回の距離補正を更新する。
+  for (int i = 1; i <= 3 && i < game->moves; i++) {
+    const int pos = game->record[game->moves - i].pos;
+    if (pos != PASS) refresh_neighbors(pos);
   }
-}
+  for (int i = 0; i < previous_count; i++) refresh(previous[i]);
+  for (int i = 0; i < feature_count; i++) refresh(update[i]);
+  for (int i = 0; i < game->update_num[opponent]; i++) refresh(game->update_pos[opponent][i]);
 
-
-/**
- * @~english
- * @brief Update critical intesections.
- * @param[in] game Board position data.
- * @param[in] color Player's color.
- * @param[in, out] sum_rate Total rate value.
- * @param[in, out] sum_rate_row Total rate value for each rows.
- * @param[in, out] rate Rate value for each coordinates.
- * @param[in] update_pos Update point.
- * @param[in] update_num The number of update points.
- * @param[in, out] flag Already updated flag.
- * @param[in] pm1 Previous move's coordinate.
- * @~japanese
- * @brief 重要な箇所のレートの更新
- * @param[in] game 局面情報
- * @param[in] color 手番の色
- * @param[in, out] sum_rate レートの合計値
- * @param[in, out] sum_rate_row 各行のレートの合計値
- * @param[in, out] rate 各座標のレート
- * @param[in] update_pos 更新箇所
- * @param[in] update_num 更新箇所の個数
- * @param[in, out] flag 更新済フラグ
- * @param[in] pm1 直前の着手の座標
- */
-static void
-UpdateCriticalPoint( game_info_t *game, int color, long long *sum_rate, long long sum_rate_row[], long long rate[], int update_pos[], int update_num, bool *flag, int pm1 )
-{
-  double gamma;
-
-  for (int i = 0; i < update_num; i++) {
-    const int pos = update_pos[i];
-    if (pos != NOT_NAKADE && game->candidates[pos]){
-      const bool self_atari_flag = CheckSelfAtariForSimulation(game, color, pos);
-
-      // 元あったレートを消去
-      *sum_rate -= rate[pos];
-      sum_rate_row[board_y[pos]] -= rate[pos];
-
-      if (!self_atari_flag) {
-        rate[pos] = 0;
-      } else {
-        CheckCaptureAndAtariForSimulation(game, color, pos);
-        const int dis = DIS(pm1, pos);
-        if (dis < 5) {
-          gamma = 10000.0 * po_previous_distance[dis - 2];
-        } else {
-          gamma = 10000.0;
-        }
-        gamma *= po_pattern[MD2(game->pat, pos)];
-        gamma *= CalculateTacticalFeatures(&game->tactical_features[pos * ALL_MAX]);
-        rate[pos] = static_cast<long long>(gamma) + 1;
-
-        // 新たに計算したレートを代入      
-        *sum_rate += rate[pos];
-        sum_rate_row[board_y[pos]] += rate[pos];     
-      }
-      ClearTacticalFeatures(&game->tactical_features[pos * ALL_MAX]);
-      flag[pos] = true;
+  // 両色が打ち上げた石とその周辺を更新する。
+  for (int side = 0; side < 2; side++) {
+    const int *captures = game->capture_pos[side];
+    int pos = captures[0];
+    while (pos < CAPTURE_END) {
+      refresh_neighbors(pos);
+      pos = captures[pos];
     }
   }
 }
-
-
-/**
- * @~english
- * @brief Update intesections' rating.
- * @param[in] game Board position data.
- * @param[in] color Player's color.
- * @param[in, out] sum_rate Total rate value.
- * @param[in, out] sum_rate_row Total rate value for each rows.
- * @param[in, out] rate Rate value for each coordinates.
- * @param[in] update Update point.
- * @param[in] update_num The number of update points.
- * @param[in, out] flag Already updated flag.
- * @~japanese
- * @brief レートの更新
- * @param[in] game 局面情報
- * @param[in] color 手番の色
- * @param[in, out] sum_rate レートの合計値
- * @param[in, out] sum_rate_row 各行のレートの合計値
- * @param[in, out] rate 各座標のレート
- * @param[in] update 更新箇所
- * @param[in] update_num 更新箇所の個数
- * @param[in, out] flag 更新済フラグ
- */
-static void
-OtherUpdate( game_info_t *game, int color, long long *sum_rate, long long sum_rate_row[], long long rate[], int update_num, int update[], bool flag[] )
-{
-  for (int i = 0; i < update_num; i++) {
-    const int pos = update[i];
-    if (flag[pos]) continue;
-
-    if (game->candidates[pos]) {
-      const bool self_atari_flag = CheckSelfAtariForSimulation(game, color, pos);
-
-      // 元あったレートを消去
-      *sum_rate -= rate[pos];
-      sum_rate_row[board_y[pos]] -= rate[pos];
-
-      // パターン、戦術的特徴、距離のγ値
-      if (!self_atari_flag) {
-        rate[pos] = 0;
-      } else {
-        CheckCaptureAndAtariForSimulation(game, color, pos);
-        const double gamma = po_pattern[MD2(game->pat, pos)]
-          * CalculateTacticalFeatures(&game->tactical_features[pos * ALL_MAX]);
-        rate[pos] = static_cast<long long>(gamma) + 1;
-
-        // 新たに計算したレートを代入
-        *sum_rate += rate[pos];
-        sum_rate_row[board_y[pos]] += rate[pos];
-      }
-    }
-    ClearTacticalFeatures(&game->tactical_features[pos * ALL_MAX]);
-    // 更新済みフラグを立てる
-    flag[pos] = true;
-  }
-}
-
-
-/**
- * @~english
- * @brief Update intesections' rating within MD2.
- * @param[in] game Board position data.
- * @param[in] color Player's color.
- * @param[in, out] sum_rate Total rate value.
- * @param[in, out] sum_rate_row Total rate value for each rows.
- * @param[in, out] rate Rate value for each coordinates.
- * @param[in] update_num The number of update points.
- * @param[in] update Update point.
- * @param[in, out] flag Already updated flag.
- * @~japanese
- * @brief MD2パターンの範囲内のレートの更新
- * @param[in] game 局面情報
- * @param[in] color 手番の色
- * @param[in, out] sum_rate レートの合計値
- * @param[in, out] sum_rate_row 各行のレートの合計値
- * @param[in, out] rate 各座標のレート
- * @param[in] update_num 更新箇所の個数
- * @param[in] update 更新箇所
- * @param[in, out] flag 更新済フラグ
- */
-static void
-UpdateNeighborCoordinates( game_info_t *game, int color, long long *sum_rate, long long sum_rate_row[], long long rate[], int update_num, int update[], bool flag[] )
-{
-  for (int i = 0; i < update_num; i++) {
-    for (int j = 0; j < UPDATE_NUM; j++) {
-      const int pos = update[i] + neighbor[j];
-      if (flag[pos]) continue;
-
-      if (game->candidates[pos]) {
-        const bool self_atari_flag = CheckSelfAtariForSimulation(game, color, pos);
-
-        // 元あったレートを消去
-        *sum_rate -= rate[pos];
-        sum_rate_row[board_y[pos]] -= rate[pos];
-
-        // パターン、戦術的特徴、距離のγ値
-        if (!self_atari_flag){
-          rate[pos] = 0;
-        } else {
-          CheckCaptureAndAtariForSimulation(game, color, pos);
-          const double gamma = po_pattern[MD2(game->pat, pos)]
-            * CalculateTacticalFeatures(&game->tactical_features[pos * ALL_MAX]);
-          rate[pos] = static_cast<long long>(gamma) + 1;
-
-          // 新たに計算したレートを代入
-          *sum_rate += rate[pos];
-          sum_rate_row[board_y[pos]] += rate[pos];
-        }
-
-      }
-      ClearTacticalFeatures(&game->tactical_features[pos * ALL_MAX]);
-      // 更新済みフラグを立てる
-      flag[pos] = true;
-    }
-  }
-}
-
-
-/**
- * @~english
- * @brief Update intesections' rating within MD2.
- * @param[in] game Board position data.
- * @param[in] color Player's color.
- * @param[in, out] sum_rate Total rate value.
- * @param[in, out] sum_rate_row Total rate value for each rows.
- * @param[in, out] rate Rate value for each coordinates.
- * @param[in] update Update point.
- * @param[in, out] flag Already updated flag.
- * @~japanese
- * @brief MD2パターンの範囲内のレートの更新
- * @param[in] game 局面情報
- * @param[in] color 手番の色
- * @param[in, out] sum_rate レートの合計値
- * @param[in, out] sum_rate_row 各行のレートの合計値
- * @param[in, out] rate 各座標のレート
- * @param[in] update 更新箇所
- * @param[in, out] flag 更新済フラグ
- */
-static void
-CaptureUpdateColor( game_info_t *game, const int color, long long *sum_rate, long long sum_rate_row[], long long rate[], int update[], bool flag[] )
-{
-  int update_pos = update[0];
-
-  while (update_pos < CAPTURE_END) {
-    for (int i = 0; i < UPDATE_NUM; i++) {
-      const int pos = update_pos + neighbor[i];
-      if (flag[pos]) continue;
-
-      if (game->candidates[pos]) {
-        const bool self_atari_flag = CheckSelfAtariForSimulation(game, color, pos);
-
-        // 元あったレートを消去
-        *sum_rate -= rate[pos];
-        sum_rate_row[board_y[pos]] -= rate[pos];
-
-        // パターン、戦術的特徴、距離のγ値
-        if (!self_atari_flag) {
-          rate[pos] = 0;
-        } else {
-          CheckCaptureAndAtariForSimulation(game, color, pos);
-          const double gamma = po_pattern[MD2(game->pat, pos)] * CalculateTacticalFeatures(&game->tactical_features[pos * ALL_MAX]);
-          rate[pos] = static_cast<long long>(gamma) + 1;
-
-          // 新たに計算したレートを代入
-          *sum_rate += rate[pos];
-          sum_rate_row[board_y[pos]] += rate[pos];
-        }
-      }
-      // 更新済みフラグを立てる
-      ClearTacticalFeatures(&game->tactical_features[pos * ALL_MAX]);
-      flag[pos] = true;
-    }
-    const int next_pos = update[update_pos];
-    update[update_pos] = 0;
-    update_pos = next_pos;
-  }
-}
-
-
-/**
- * @~english
- * @brief Update intesections' rating within MD2.
- * @param[in] game Board position data.
- * @param[in] color Player's color.
- * @param[in, out] sum_rate Total rate value.
- * @param[in, out] sum_rate_row Total rate value for each rows.
- * @param[in, out] rate Rate value for each coordinates.
- * @param[in] update Update point.
- * @param[in, out] flag Already updated flag.
- * @~japanese
- * @brief MD2パターンの範囲内のレートの更新
- * @param[in] game 局面情報
- * @param[in] color 手番の色
- * @param[in, out] sum_rate レートの合計値
- * @param[in, out] sum_rate_row 各行のレートの合計値
- * @param[in, out] rate 各座標のレート
- * @param[in] update 更新箇所
- * @param[in, out] flag 更新済フラグ
- */
-static void
-CaptureUpdateOther( game_info_t *game, const int color, long long *sum_rate, long long sum_rate_row[], long long rate[], int update[], bool flag[] )
-{
-  int update_pos = update[0];
-
-  while (update_pos < CAPTURE_END) {
-    for (int i = 0; i < UPDATE_NUM; i++) {
-      const int pos = update_pos + neighbor[i];
-      if (flag[pos]) continue;
-
-      if (game->candidates[pos]) {
-        const bool self_atari_flag = CheckSelfAtariForSimulation(game, color, pos);
-
-        // 元あったレートを消去
-        *sum_rate -= rate[pos];
-        sum_rate_row[board_y[pos]] -= rate[pos];
-
-        // パターン、戦術的特徴、距離のγ値
-        if (!self_atari_flag) {
-          rate[pos] = 0;
-        } else {
-          CheckCaptureAndAtariForSimulation(game, color, pos);
-          const double gamma = po_pattern[MD2(game->pat, pos)] * CalculateTacticalFeatures(&game->tactical_features[pos * ALL_MAX]);
-          rate[pos] = static_cast<long long>(gamma) + 1;
-
-          // 新たに計算したレートを代入
-          *sum_rate += rate[pos];
-          sum_rate_row[board_y[pos]] += rate[pos];
-        }
-      }
-      // 更新済みフラグを立てる
-      ClearTacticalFeatures(&game->tactical_features[pos * ALL_MAX]);
-      flag[pos] = true;
-    }
-    update_pos = update[update_pos];
-  }
-}
-
 
 /**
  * @~english
@@ -711,62 +404,7 @@ CaptureUpdateOther( game_info_t *game, const int color, long long *sum_rate, lon
 void
 PartialRating( game_info_t *game, int color, long long *sum_rate, long long *sum_rate_row, long long *rate )
 {
-  const int other = GetOppositeColor(color);
-  int pm1 = PASS, pm2 = PASS, pm3 = PASS;
-  int distance_2[4], distance_3[4], distance_4[4];
-  bool flag[BOARD_MAX] = { false };  
-  int *update_pos = game->update_pos[color - 1];
-  int &update_num = game->update_num[color - 1];
-  int nakade_pos[4] = { 0 };
-  int nakade_num = 0;
-  const int prev_feature = game->update_num[color - 1];
-  int prev_feature_pos[PURE_BOARD_MAX];
-
-  for (int i = 0; i < prev_feature; i++){
-    prev_feature_pos[i] = update_pos[i];
-  }
-
-  game->update_num[color - 1] = 0;
-
-  pm1 = game->record[game->moves - 1].pos;
-  if (game->moves > 2) pm2 = game->record[game->moves - 2].pos;
-  if (game->moves > 3) pm3 = game->record[game->moves - 3].pos;
-
-  if (game->ko_move == game->moves - 2){
-    CheckCaptureAfterKoForSimulation(game, color, update_pos, update_num);
-  }
-
-  if (pm1 != PASS) {
-    Neighbor12(pm1, distance_2, distance_3, distance_4);
-    CheckFeaturesForSimulation(game, color, update_pos, update_num);
-    CheckRemove2StonesForSimulation(game, color, update_pos, update_num);
-
-    SearchNakade(game, &nakade_num, nakade_pos);
-    UpdateCriticalPoint(game, color, sum_rate, sum_rate_row, rate, nakade_pos, nakade_num, flag, pm1);
-    // 着手距離2の更新
-    UpdateAroundPreviousMove(game, color, sum_rate, sum_rate_row, rate, distance_2, flag, 0);
-    // 着手距離3の更新
-    UpdateAroundPreviousMove(game, color, sum_rate, sum_rate_row, rate, distance_3, flag, 1);
-    // 着手距離4の更新
-    UpdateAroundPreviousMove(game, color, sum_rate, sum_rate_row, rate, distance_4, flag, 2);
-  }
-
-  // 2手前の着手の12近傍の更新
-  if (pm2 != PASS) UpdateNeighborCoordinates(game, color, sum_rate, sum_rate_row, rate, 1, &pm2, flag);
-  // 3手前の着手の12近傍の更新
-  if (pm3 != PASS) UpdateNeighborCoordinates(game, color, sum_rate, sum_rate_row, rate, 1, &pm3, flag);
-
-  // 以前の着手で戦術的特徴が現れた箇所の更新
-  OtherUpdate(game, color, sum_rate, sum_rate_row, rate, prev_feature, prev_feature_pos, flag);
-  // 最近の自分の着手の時に戦術的特徴が現れた箇所の更新
-  OtherUpdate(game, color, sum_rate, sum_rate_row, rate, game->update_num[color - 1], game->update_pos[color - 1], flag);
-  // 最近の相手の着手の時に戦術的特徴が現れた箇所の更新
-  OtherUpdate(game, color, sum_rate, sum_rate_row, rate, game->update_num[other - 1], game->update_pos[other - 1], flag);
-  // 自分の着手で石を打ち上げた箇所のとその周囲の更新
-  CaptureUpdateColor(game, color, sum_rate, sum_rate_row, rate, game->capture_pos[color - 1], flag);
-  // 相手の着手で石を打ち上げられた箇所とその周囲の更新
-  CaptureUpdateOther(game, color, sum_rate, sum_rate_row, rate, game->capture_pos[other - 1], flag);
-
+  UpdateRating(game, color, sum_rate, sum_rate_row, rate, false);
 }
 
 
@@ -789,45 +427,7 @@ PartialRating( game_info_t *game, int color, long long *sum_rate, long long *sum
 void
 Rating( game_info_t *game, int color, long long *sum_rate, long long *sum_rate_row, long long *rate )
 {
-  const int pm1 = game->record[game->moves - 1].pos;
-  int update_num = 0;
-  int update_pos[PURE_BOARD_MAX];  
-
-  for (int i = 0; i < pure_board_max; i++) {
-    const int pos = onboard_pos[i];
-    ClearTacticalFeatures(&game->tactical_features[pos * ALL_MAX]);
-  }
-  
-  CheckFeaturesForSimulation(game, color, update_pos, update_num);
-  if (game->ko_move == game->moves - 2) {
-    CheckCaptureAfterKoForSimulation(game, color, update_pos, update_num);
-  }
-
-  for (int i = 0; i < pure_board_max; i++) {
-    const int pos = onboard_pos[i];
-    if (game->candidates[pos] && IsLegalNotEye(game, pos, color)) {
-      const bool self_atari_flag = CheckSelfAtariForSimulation(game, color, pos);
-      CheckCaptureAndAtariForSimulation(game, color, pos);
-
-      if (!self_atari_flag) {
-        rate[pos] = 0;
-      } else {
-        double gamma = po_pattern[MD2(game->pat, pos)];
-        gamma *= CalculateTacticalFeatures(&game->tactical_features[pos * ALL_MAX]);
-        if (pm1 != PASS) {
-          const int dis = DIS(pos, pm1);
-          if (dis < 5) {
-            gamma *= po_previous_distance[dis - 2];
-          }
-        }
-        rate[pos] = static_cast<long long>(gamma) + 1;
-      }
-
-      *sum_rate += rate[pos];
-      sum_rate_row[board_y[pos]] += rate[pos];
-    }
-    ClearTacticalFeatures(&game->tactical_features[pos * ALL_MAX]);
-  }
+  UpdateRating(game, color, sum_rate, sum_rate_row, rate, true);
 }
 
 
